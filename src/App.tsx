@@ -1,45 +1,165 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import type { SubmitEvent } from 'react'
+import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import {
+  feedingSideTotalsMs,
+  formatTimerDuration,
+  lastBreastSide,
+  sleepKind,
+  timerElapsedMs,
+} from './lib/timers'
 import type { Database } from './types/database'
 
 type Baby = Database['public']['Tables']['babies']['Row']
 type EventRow = Database['public']['Tables']['events']['Row']
-type EventType = EventRow['type']
+type LogEventType = Exclude<EventRow['type'], 'sleep'>
 type EventInsert = Database['public']['Tables']['events']['Insert']
 type EventUpdate = Database['public']['Tables']['events']['Update']
 type Details = Record<string, string | number | boolean>
 
+const sleepTrackingEnabled = import.meta.env.VITE_ENABLE_SLEEP_TIMERS === 'true'
+const sleepTimersEnabled = sleepTrackingEnabled || import.meta.env.VITE_ENABLE_SHARED_TIMERS === 'true'
+const pumpingEnabled = import.meta.env.VITE_ENABLE_PUMPING === 'true'
+const solidFoodsEnabled = import.meta.env.VITE_ENABLE_SOLID_FOODS === 'true'
+const ActiveTimers = lazy(() => import('./ActiveTimers'))
+const Pumping = lazy(() => import('./Pumping'))
+const eventLabels = {
+  feeding: 'Feed',
+  diaper: 'Diaper',
+  medication: 'Medication',
+  sleep: 'Sleep',
+  solid: 'Solid food',
+}
+const PRELOADED_FOODS = [
+  ['rice-cereal', 'Rice cereal'],
+  ['avocado', 'Avocado'],
+  ['banana', 'Banana'],
+  ['sweet-potato', 'Sweet potato'],
+  ['apple', 'Apple'],
+  ['pear', 'Pear'],
+  ['peas', 'Peas'],
+  ['carrot', 'Carrot'],
+  ['oatmeal', 'Oatmeal'],
+] as const
+
 interface EventDraft {
   occurredAt: string
+  endedAt: string
   notes: string
   details: Details
 }
 
-function toLocalDateTimeInput(date = new Date()) {
+function toLocalDateTimeInput(date = new Date(), timeZone?: string) {
+  if (timeZone) {
+    const parts = dateTimeParts(date, timeZone)
+    const pad = (value: number) => String(value).padStart(2, '0')
+    return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`
+  }
   const pad = (value: number) => String(value).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-function todayBounds() {
-  const start = new Date()
-  start.setHours(0, 0, 0, 0)
-  const end = new Date(start)
-  end.setDate(end.getDate() + 1)
-  return { start: start.toISOString(), end: end.toISOString() }
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function dateTimeParts(timestamp: Date | string | number, timeZone: string) {
+  let formatter = dateTimeFormatters.get(timeZone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    dateTimeFormatters.set(timeZone, formatter)
+  }
+  const values: Record<string, number> = {}
+  for (const part of formatter.formatToParts(new Date(timestamp))) {
+    if (part.type !== 'literal') values[part.type] = Number(part.value)
+  }
+  return values
 }
 
-function isToday(timestamp: string) {
-  const occurredAt = new Date(timestamp)
-  const now = new Date()
-  return occurredAt.getFullYear() === now.getFullYear()
-    && occurredAt.getMonth() === now.getMonth()
-    && occurredAt.getDate() === now.getDate()
+function dateKeyInTimeZone(timestamp: Date | string | number, timeZone: string) {
+  const parts = dateTimeParts(timestamp, timeZone)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`
 }
 
-function detailsFor(type: EventType, event?: EventRow): Details {
+function offsetDateKey(dateKey: string, days: number) {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
+}
+
+function zonedMidnight(dateKey: string, timeZone: string) {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  const wallClock = Date.UTC(year, month - 1, day)
+  let result = wallClock
+  for (let index = 0; index < 3; index += 1) {
+    const parts = dateTimeParts(result, timeZone)
+    const represented = Date.UTC(
+      parts.year, parts.month - 1, parts.day,
+      parts.hour, parts.minute, parts.second,
+    )
+    result += wallClock - represented
+  }
+  return new Date(result)
+}
+
+function fromZonedDateTimeInput(value: string, timeZone: string) {
+  const [datePart, timePart] = value.split('T')
+  const [year, month, day] = datePart.split('-').map(Number)
+  const [hour, minute] = timePart.split(':').map(Number)
+  const wallClock = Date.UTC(year, month - 1, day, hour, minute)
+  let result = wallClock
+  for (let index = 0; index < 3; index += 1) {
+    const parts = dateTimeParts(result, timeZone)
+    const represented = Date.UTC(
+      parts.year, parts.month - 1, parts.day,
+      parts.hour, parts.minute, parts.second,
+    )
+    result += wallClock - represented
+  }
+  return new Date(result)
+}
+
+function dayBounds(dateKey: string, timeZone: string) {
+  return {
+    start: zonedMidnight(dateKey, timeZone),
+    end: zonedMidnight(offsetDateKey(dateKey, 1), timeZone),
+  }
+}
+
+function sleepKindForTime(timestamp: Date, timeZone: string) {
+  const hour = dateTimeParts(timestamp, timeZone).hour
+  return hour >= 19 || hour < 6 ? 'night' : 'nap'
+}
+
+function overlapsDay(event: EventRow, start: Date, end: Date, now: number) {
+  const eventEnd = event.ended_at ? Date.parse(event.ended_at) : now
+  return Date.parse(event.occurred_at) < end.getTime() && eventEnd > start.getTime()
+}
+
+function overlapMilliseconds(event: EventRow, start: Date, end: Date, now: number) {
+  const overlapStart = Math.max(Date.parse(event.occurred_at), start.getTime())
+  const overlapEnd = Math.min(
+    event.ended_at ? Date.parse(event.ended_at) : now,
+    end.getTime(),
+  )
+  return overlapStart < overlapEnd ? overlapEnd - overlapStart : 0
+}
+
+function formatMinutes(minutes: number) {
+  if (minutes < 60) return `${minutes}m`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+function detailsFor(type: EventRow['type'], event?: EventRow): Details {
   const details =
     event?.details && typeof event.details === 'object' && !Array.isArray(event.details)
       ? event.details
@@ -65,6 +185,20 @@ function detailsFor(type: EventType, event?: EventRow): Details {
     }
   }
 
+  if (type === 'sleep') {
+    return { kind: typeof details.kind === 'string' ? details.kind : 'nap' }
+  }
+
+  if (type === 'solid') {
+    return {
+      food_key: typeof details.food_key === 'string' ? details.food_key : PRELOADED_FOODS[0][0],
+      food_name: typeof details.food_name === 'string' ? details.food_name : PRELOADED_FOODS[0][1],
+      preparation: typeof details.preparation === 'string' ? details.preparation : 'puree',
+      amount: typeof details.amount === 'string' ? details.amount : '',
+      reaction: typeof details.reaction === 'string' ? details.reaction : '',
+    }
+  }
+
   return {
     kind: typeof details.kind === 'string' ? details.kind : 'wet',
     rash: typeof details.rash === 'boolean' ? details.rash : false,
@@ -72,6 +206,16 @@ function detailsFor(type: EventType, event?: EventRow): Details {
 }
 
 function describeEvent(event: EventRow) {
+  if (event.type === 'sleep') {
+    return `${sleepKind(event.details)} · ${formatTimerDuration(timerElapsedMs(event, Date.now()))}`
+  }
+  if (event.type === 'feeding' && event.timer_state === 'completed') {
+    const totals = feedingSideTotalsMs(event, Date.now())
+    const sides = (['left', 'right'] as const)
+      .filter((side) => totals[side] > 0)
+      .map((side) => `${side === 'left' ? 'Left' : 'Right'} ${formatTimerDuration(totals[side])}`)
+    return sides.join(' · ')
+  }
   const details = detailsFor(event.type, event)
 
   if (event.type === 'feeding') {
@@ -85,7 +229,25 @@ function describeEvent(event: EventRow) {
     return `${String(details.kind).replace(/^\w/, (letter) => letter.toUpperCase())}${details.rash ? ' · Rash' : ''}`
   }
 
+  if (event.type === 'solid') {
+    const preparation = String(details.preparation || '').trim()
+    const amount = String(details.amount || '').trim()
+    return [details.food_name, preparation, amount].filter(Boolean).join(' · ')
+  }
+
   return `${details.name} · ${details.dose} ${details.unit}`
+}
+
+function foodKey(name: string) {
+  return name.trim().toLocaleLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+function solidDetails(event: EventRow) {
+  return detailsFor('solid', event)
 }
 
 function elapsedSince(timestamp: string, now: number) {
@@ -114,7 +276,7 @@ function Login() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  async function signIn(event: SubmitEvent) {
     event.preventDefault()
     if (!supabase) return
 
@@ -173,10 +335,13 @@ function Login() {
 
 interface EventSheetProps {
   babyName: string
-  type: EventType
+  timeZone: string
+  type: EventRow['type']
   lastEvent?: EventRow
   initialEvent?: EventRow
   medicationHistory?: EventRow[]
+  solidHistory?: EventRow[]
+  initialFeedMethod?: 'breast' | 'bottle'
   onClose: () => void
   onSave: (draft: EventDraft, eventId: string) => Promise<EventRow | null>
   onDelete?: (event: EventRow) => Promise<boolean>
@@ -184,27 +349,54 @@ interface EventSheetProps {
 
 function EventSheet({
   babyName,
+  timeZone,
   type,
   lastEvent,
   initialEvent,
   medicationHistory = [],
+  solidHistory = [],
+  initialFeedMethod,
   onClose,
   onSave,
   onDelete,
 }: EventSheetProps) {
   const [eventId] = useState(() => initialEvent?.id ?? crypto.randomUUID())
+  const initialStart = initialEvent ? new Date(initialEvent.occurred_at) : new Date()
   const [draft, setDraft] = useState<EventDraft>({
-    occurredAt: toLocalDateTimeInput(
-      initialEvent ? new Date(initialEvent.occurred_at) : new Date(),
+    occurredAt: toLocalDateTimeInput(initialStart, timeZone),
+    endedAt: toLocalDateTimeInput(
+      initialEvent?.ended_at ? new Date(initialEvent.ended_at) : new Date(initialStart.getTime() + 60 * 60_000),
+      timeZone,
     ),
     notes: initialEvent?.notes ?? '',
-    details: detailsFor(type, initialEvent ?? lastEvent),
+    details: type === 'sleep' && !initialEvent
+      ? { kind: sleepKindForTime(initialStart, timeZone) }
+      : type === 'feeding' && initialFeedMethod && !initialEvent
+        ? { ...detailsFor(type, lastEvent), method: initialFeedMethod }
+        : detailsFor(type, initialEvent ?? lastEvent),
   })
+  const [bottleUnit, setBottleUnit] = useState<'mL' | 'oz'>('mL')
+  const [sleepKindChanged, setSleepKindChanged] = useState(Boolean(initialEvent))
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const [failureMessage, setFailureMessage] = useState('Check your connection and try again.')
   const [medicationConfirmed, setMedicationConfirmed] = useState(false)
   const editing = Boolean(initialEvent)
+  const rememberedFoods = Array.from(new Map(
+    solidHistory.map((event) => {
+      const details = solidDetails(event)
+      return [String(details.food_key), String(details.food_name)] as const
+    }),
+  ))
+  const foodOptions = [
+    ...PRELOADED_FOODS,
+    ...rememberedFoods.filter(([key]) => !PRELOADED_FOODS.some(([knownKey]) => knownKey === key)),
+  ]
+  const selectedFoodName = String(draft.details.food_name ?? '')
+  const [customFoodSelected, setCustomFoodSelected] = useState(
+    selectedFoodName !== ''
+      && !foodOptions.some(([, name]) => name === selectedFoodName),
+  )
   const enteredMedication = String(draft.details.name ?? '').trim().toLocaleLowerCase()
   const recentMedication = !editing
     ? medicationHistory.find((event) => {
@@ -226,7 +418,21 @@ function EventSheet({
   async function save() {
     if (
       !draft.occurredAt ||
-      (type === 'medication' && !String(draft.details.name).trim())
+      (type === 'sleep' && (
+        !draft.endedAt
+        || fromZonedDateTimeInput(draft.endedAt, timeZone).getTime()
+          < fromZonedDateTimeInput(draft.occurredAt, timeZone).getTime()
+      )) ||
+      (type === 'medication' && !String(draft.details.name).trim()) ||
+      (type === 'feeding' && draft.details.method === 'breast'
+        && Number(draft.details.duration_min) <= 0) ||
+      (type === 'feeding' && draft.details.method === 'bottle'
+        && Number(draft.details.amount_ml) <= 0) ||
+      (type === 'solid' && (
+        !String(draft.details.food_name ?? '').trim()
+        || !String(draft.details.food_key ?? '').trim()
+        || !String(draft.details.amount ?? '').trim()
+      ))
     ) {
       setFailureMessage('Add a time and any required details before saving.')
       setFailed(true)
@@ -283,7 +489,11 @@ function EventSheet({
   }
 
   const actionName =
-    type === 'feeding' ? 'feed' : type === 'diaper' ? 'diaper' : 'medication'
+    type === 'feeding' ? 'feed'
+      : type === 'diaper' ? 'diaper'
+      : type === 'sleep' ? 'sleep'
+      : type === 'solid' ? 'solid food'
+      : 'medication'
   const title = `${editing ? 'Edit' : 'Log'} ${actionName === 'feed' ? 'a ' : ''}${actionName}`
 
   return (
@@ -310,11 +520,52 @@ function EventSheet({
           <input
             type="datetime-local"
             value={draft.occurredAt}
-            onChange={(event) =>
-              setDraft((current) => ({ ...current, occurredAt: event.target.value }))
-            }
+            onChange={(event) => {
+              const occurredAt = event.target.value
+              setDraft((current) => ({
+                ...current,
+                occurredAt,
+                details: type === 'sleep' && !sleepKindChanged
+                  ? { ...current.details, kind: sleepKindForTime(fromZonedDateTimeInput(occurredAt, timeZone), timeZone) }
+                  : current.details,
+              }))
+            }}
           />
         </label>
+
+        {type === 'sleep' && (
+          <>
+            <label className="field">
+              <span>Awake time</span>
+              <input
+                type="datetime-local"
+                min={draft.occurredAt}
+                value={draft.endedAt}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, endedAt: event.target.value }))
+                }
+              />
+            </label>
+            <fieldset className="choice-field">
+              <legend>Sleep type</legend>
+              <div className="segmented-control">
+                {['nap', 'night'].map((kind) => (
+                  <button
+                    className={draft.details.kind === kind ? 'selected' : ''}
+                    key={kind}
+                    type="button"
+                    onClick={() => {
+                      setSleepKindChanged(true)
+                      setDetail('kind', kind)
+                    }}
+                  >
+                    {kind === 'nap' ? 'Nap' : 'Night'}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          </>
+        )}
 
         {type === 'feeding' && (
           <>
@@ -364,14 +615,32 @@ function EventSheet({
             ) : (
               <>
                 <label className="field">
-                  <span>Amount (mL)</span>
-                  <input
-                    type="number"
-                    min="1"
-                    inputMode="decimal"
-                    value={Number(draft.details.amount_ml)}
-                    onChange={(event) => setDetail('amount_ml', Number(event.target.value))}
-                  />
+                  <span>Amount</span>
+                  <div className="bottle-amount-row">
+                    <input
+                      type="number"
+                      min="0.1"
+                      step="any"
+                      inputMode="decimal"
+                      value={bottleUnit === 'mL'
+                        ? Number(draft.details.amount_ml)
+                        : Number((Number(draft.details.amount_ml) / 29.5735).toFixed(1))}
+                      onChange={(event) => setDetail(
+                        'amount_ml',
+                        bottleUnit === 'mL'
+                          ? Number(event.target.value)
+                          : Number(event.target.value) * 29.5735,
+                      )}
+                    />
+                    <select
+                      value={bottleUnit}
+                      aria-label="Bottle amount unit"
+                      onChange={(event) => setBottleUnit(event.target.value === 'oz' ? 'oz' : 'mL')}
+                    >
+                      <option value="mL">mL</option>
+                      <option value="oz">oz</option>
+                    </select>
+                  </div>
                 </label>
                 <label className="field">
                   <span>Milk</span>
@@ -385,6 +654,101 @@ function EventSheet({
                 </label>
               </>
             )}
+          </>
+        )}
+
+        {type === 'solid' && (
+          <>
+            <label className="field">
+              <span>Food</span>
+              <select
+                value={customFoodSelected ? '__custom__' : String(draft.details.food_name)}
+                onChange={(event) => {
+                  if (event.target.value === '__custom__') {
+                    setCustomFoodSelected(true)
+                    if (!editing) {
+                      setDraft((current) => ({
+                        ...current,
+                        details: { ...current.details, food_name: '', food_key: '' },
+                      }))
+                    }
+                    return
+                  }
+                  const selected = foodOptions.find(([, name]) => name === event.target.value)
+                  if (!selected) return
+                  setCustomFoodSelected(false)
+                  setDraft((current) => ({
+                    ...current,
+                    details: {
+                      ...current.details,
+                      food_key: selected[0],
+                      food_name: selected[1],
+                    },
+                  }))
+                }}
+              >
+                {foodOptions.map(([key, name]) => (
+                  <option key={key} value={name}>{name}</option>
+                ))}
+                <option value="__custom__">Add another food...</option>
+              </select>
+            </label>
+            {customFoodSelected && (
+              <label className="field">
+                <span>Food name</span>
+                <input
+                  type="text"
+                  value={String(draft.details.food_name)}
+                  onChange={(event) => {
+                    const name = event.target.value
+                    setDraft((current) => ({
+                      ...current,
+                      details: {
+                        ...current.details,
+                        food_name: name,
+                        food_key: editing
+                          ? String(current.details.food_key)
+                          : foodKey(name),
+                      },
+                    }))
+                  }}
+                  required
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>Preparation</span>
+              <select
+                value={String(draft.details.preparation)}
+                onChange={(event) => setDetail('preparation', event.target.value)}
+              >
+                <option value="puree">Puree</option>
+                <option value="mashed">Mashed</option>
+                <option value="finger food">Finger food</option>
+                <option value="mixed with breast milk">Mixed with breast milk</option>
+                <option value="mixed with formula">Mixed with formula</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Amount eaten</span>
+              <input
+                type="text"
+                placeholder="For example, 2 tbsp or a few bites"
+                value={String(draft.details.amount)}
+                onChange={(event) => setDetail('amount', event.target.value)}
+                required
+              />
+            </label>
+            <label className="field">
+              <span>Reaction notes (optional)</span>
+              <textarea
+                rows={3}
+                placeholder="No reaction, liked it, rash, fussiness..."
+                value={String(draft.details.reaction)}
+                onChange={(event) => setDetail('reaction', event.target.value)}
+              />
+            </label>
           </>
         )}
 
@@ -470,7 +834,7 @@ function EventSheet({
           </>
         )}
 
-        {(type !== 'diaper' || editing) && (
+        {type !== 'solid' && (type !== 'diaper' || editing) && (
           <label className="field">
             <span>Notes (optional)</span>
             <textarea
@@ -511,7 +875,87 @@ function EventSheet({
   )
 }
 
+function SolidFoodHistory({
+  events,
+  onEdit,
+}: {
+  events: EventRow[]
+  onEdit: (event: EventRow) => void
+}) {
+  const groups = new Map<string, EventRow[]>()
+  for (const event of events) {
+    const key = String(solidDetails(event).food_key)
+    const group = groups.get(key) ?? []
+    group.push(event)
+    groups.set(key, group)
+  }
+  const foods = [...groups.values()].sort((left, right) => {
+    const leftName = String(solidDetails(left[0]).food_name)
+    const rightName = String(solidDetails(right[0]).food_name)
+    return leftName.localeCompare(rightName)
+  })
+
+  return (
+    <section className="solid-history-section" aria-labelledby="solid-history-heading">
+      <div className="section-heading">
+        <h2 id="solid-history-heading">Foods tried</h2>
+        <span>{foods.length} {foods.length === 1 ? 'food' : 'foods'}</span>
+      </div>
+      {foods.length === 0 ? (
+        <div className="timeline-empty">
+          <p>No solid foods logged yet.</p>
+          <span>Choose Solid to record the first one.</span>
+        </div>
+      ) : (
+        <div className="solid-food-list">
+          {foods.map((entries) => {
+            const latestDetails = solidDetails(entries[0])
+            const first = entries.reduce((earliest, event) => (
+              Date.parse(event.occurred_at) < Date.parse(earliest.occurred_at) ? event : earliest
+            ))
+            return (
+              <details className="solid-food-card" key={String(latestDetails.food_key)}>
+                <summary>
+                  <div>
+                    <strong>{String(latestDetails.food_name)}</strong>
+                    <span>First tried {new Intl.DateTimeFormat(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    }).format(new Date(first.occurred_at))}</span>
+                  </div>
+                  <span>{entries.length} {entries.length === 1 ? 'entry' : 'entries'}</span>
+                </summary>
+                <ol>
+                  {entries.map((event) => {
+                    const details = solidDetails(event)
+                    return (
+                      <li key={event.id}>
+                        <button type="button" onClick={() => onEdit(event)}>
+                          <span>{new Intl.DateTimeFormat(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          }).format(new Date(event.occurred_at))}</span>
+                          <strong>{String(details.preparation)} · {String(details.amount)}</strong>
+                          {Boolean(details.reaction) && <em>{String(details.reaction)}</em>}
+                          <small>Edit</small>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </details>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function ProtectedApp({ session }: { session: Session }) {
+  const [showPumping] = useState(() => pumpingEnabled && readPumpingPreference(session.user.id))
   const [babies, setBabies] = useState<Baby[]>([])
   const [selectedBabyId, setSelectedBabyId] = useState(
     localStorage.getItem('selected-baby-id') ?? '',
@@ -520,18 +964,28 @@ function ProtectedApp({ session }: { session: Session }) {
   const [error, setError] = useState('')
   const [timeline, setTimeline] = useState<EventRow[]>([])
   const [memberNames, setMemberNames] = useState<Record<string, string>>({})
-  const [latestEvents, setLatestEvents] = useState<Partial<Record<EventType, EventRow>>>({})
+  const [latestEvents, setLatestEvents] = useState<Partial<Record<LogEventType, EventRow>>>({})
   const [latestBreastFeed, setLatestBreastFeed] = useState<EventRow | null>(null)
   const [medicationEvents, setMedicationEvents] = useState<EventRow[]>([])
+  const [solidEvents, setSolidEvents] = useState<EventRow[]>([])
+  const [sleepEvents, setSleepEvents] = useState<EventRow[]>([])
+  const [latestCompletedSleep, setLatestCompletedSleep] = useState<EventRow | null>(null)
+  const [activeSleep, setActiveSleep] = useState<EventRow | null>(null)
   const [timelineLoading, setTimelineLoading] = useState(false)
   const [timelineError, setTimelineError] = useState('')
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null)
-  const [openSheet, setOpenSheet] = useState<EventType | null>(null)
+  const [openSheet, setOpenSheet] = useState<EventRow['type'] | null>(null)
+  const [newFeedMethod, setNewFeedMethod] = useState<'breast' | 'bottle' | undefined>()
   const [editingEvent, setEditingEvent] = useState<EventRow | null>(null)
   const [deletedEvent, setDeletedEvent] = useState<EventRow | null>(null)
   const [undoError, setUndoError] = useState('')
   const [clockNow, setClockNow] = useState(Date.now())
+  const [timerRefreshVersion, setTimerRefreshVersion] = useState(0)
   const refreshRequest = useRef(0)
+  const householdTimeZone = babies.find((baby) => baby.id === selectedBabyId)?.time_zone ?? 'UTC'
+  const selectedTimeZone = sleepTrackingEnabled
+    ? householdTimeZone
+    : Intl.DateTimeFormat().resolvedOptions().timeZone
 
   useEffect(() => {
     async function loadBabies() {
@@ -560,7 +1014,7 @@ function ProtectedApp({ session }: { session: Session }) {
 
       const { data: babyRows, error: babiesError } = await supabase
         .from('babies')
-        .select('id, name, birth_date')
+        .select('*')
         .in('id', babyIds)
 
       if (babiesError) {
@@ -587,7 +1041,33 @@ function ProtectedApp({ session }: { session: Session }) {
     const requestId = ++refreshRequest.current
     const client = supabase
     setTimelineLoading(true)
-    const bounds = todayBounds()
+    const todayKey = dateKeyInTimeZone(Date.now(), selectedTimeZone)
+    const bounds = dayBounds(todayKey, selectedTimeZone)
+    const reportStart = dayBounds(offsetDateKey(todayKey, -6), selectedTimeZone).start
+    const todayEventTypes: EventRow['type'][] = ['feeding', 'diaper', 'medication']
+    if (!sleepTrackingEnabled) todayEventTypes.push('sleep')
+    if (solidFoodsEnabled) todayEventTypes.push('solid')
+
+    const readSolidHistory = async () => {
+      if (!solidFoodsEnabled) return { data: [] as EventRow[], error: null }
+      const pageSize = 500
+      const rows: EventRow[] = []
+      for (let offset = 0; ; offset += pageSize) {
+        const result = await client
+          .from('events')
+          .select('*')
+          .eq('baby_id', selectedBabyId)
+          .eq('type', 'solid')
+          .is('deleted_at', null)
+          .order('occurred_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(offset, offset + pageSize - 1)
+        if (result.error) return { data: rows, error: result.error }
+        rows.push(...(result.data ?? []))
+        if ((result.data?.length ?? 0) < pageSize) return { data: rows, error: null }
+      }
+    }
+
     const [
       eventsResult,
       membersResult,
@@ -595,14 +1075,19 @@ function ProtectedApp({ session }: { session: Session }) {
       breastFeedResult,
       diaperResult,
       medicationsResult,
+      sleepRangeResult,
+      activeSleepResult,
+      latestSleepResult,
+      solidFoodResult,
     ] = await Promise.all([
         client
           .from('events')
           .select('*')
           .eq('baby_id', selectedBabyId)
+          .in('type', todayEventTypes)
           .is('deleted_at', null)
-          .gte('occurred_at', bounds.start)
-          .lt('occurred_at', bounds.end)
+          .gte('occurred_at', bounds.start.toISOString())
+          .lt('occurred_at', bounds.end.toISOString())
           .order('occurred_at', { ascending: false }),
         client
           .from('family_members')
@@ -616,7 +1101,16 @@ function ProtectedApp({ session }: { session: Session }) {
           .is('deleted_at', null)
           .order('occurred_at', { ascending: false })
           .limit(1),
-        client
+        sleepTimersEnabled ? client
+          .from('events')
+          .select('*')
+          .eq('baby_id', selectedBabyId)
+          .eq('type', 'feeding')
+          .eq('details->>method', 'breast')
+          .or('timer_state.is.null,timer_state.eq.completed')
+          .is('deleted_at', null)
+          .order('occurred_at', { ascending: false })
+          .limit(1) : client
           .from('events')
           .select('*')
           .eq('baby_id', selectedBabyId)
@@ -640,6 +1134,35 @@ function ProtectedApp({ session }: { session: Session }) {
           .eq('type', 'medication')
           .is('deleted_at', null)
           .order('occurred_at', { ascending: false }),
+        sleepTrackingEnabled ? client
+          .from('events')
+          .select('*')
+          .eq('baby_id', selectedBabyId)
+          .eq('type', 'sleep')
+          .eq('timer_state', 'completed')
+          .is('deleted_at', null)
+          .gte('ended_at', reportStart.toISOString())
+          .lt('occurred_at', bounds.end.toISOString())
+          .order('occurred_at', { ascending: false }) : { data: [], error: null },
+        sleepTrackingEnabled ? client
+          .from('events')
+          .select('*')
+          .eq('baby_id', selectedBabyId)
+          .eq('type', 'sleep')
+          .in('timer_state', ['running', 'paused'])
+          .is('deleted_at', null)
+          .order('occurred_at', { ascending: false })
+          .limit(1) : { data: [], error: null },
+        sleepTrackingEnabled ? client
+          .from('events')
+          .select('*')
+          .eq('baby_id', selectedBabyId)
+          .eq('type', 'sleep')
+          .eq('timer_state', 'completed')
+          .is('deleted_at', null)
+          .order('ended_at', { ascending: false })
+          .limit(1) : { data: [], error: null },
+        readSolidHistory(),
     ])
 
     if (requestId !== refreshRequest.current) return
@@ -651,9 +1174,27 @@ function ProtectedApp({ session }: { session: Session }) {
       breastFeedResult.error,
       diaperResult.error,
       medicationsResult.error,
+      sleepRangeResult.error,
+      activeSleepResult.error,
+      latestSleepResult.error,
+      solidFoodResult.error,
     ].filter(Boolean)
 
-    if (!eventsResult.error) setTimeline(eventsResult.data ?? [])
+    if (!eventsResult.error && !sleepRangeResult.error && !activeSleepResult.error) {
+      const sleepRows = sleepRangeResult.data ?? []
+      const activeSleepRow = activeSleepResult.data?.[0]
+      const todaySleep = sleepRows.filter((event) =>
+        overlapsDay(event, bounds.start, bounds.end, Date.now()),
+      )
+      if (activeSleepRow && overlapsDay(activeSleepRow, bounds.start, bounds.end, Date.now())) {
+        todaySleep.push(activeSleepRow)
+      }
+      setTimeline(
+        [...(eventsResult.data ?? []), ...todaySleep].sort(
+          (a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at),
+        ),
+      )
+    }
     if (!membersResult.error) {
       setMemberNames(
         Object.fromEntries(
@@ -674,15 +1215,20 @@ function ProtectedApp({ session }: { session: Session }) {
       return true
     })
 
-    const latest: Partial<Record<EventType, EventRow>> = {}
+    const latest: Partial<Record<LogEventType, EventRow>> = {}
     if (!feedingResult.error && feedingResult.data?.[0]) latest.feeding = feedingResult.data[0]
     if (!diaperResult.error && diaperResult.data?.[0]) latest.diaper = diaperResult.data[0]
     if (!medicationsResult.error && latestMedicationRows[0]) {
       latest.medication = latestMedicationRows[0]
     }
+    if (!solidFoodResult.error && solidFoodResult.data?.[0]) latest.solid = solidFoodResult.data[0]
     setLatestEvents(latest)
     setLatestBreastFeed(breastFeedResult.data?.[0] ?? null)
     if (!medicationsResult.error) setMedicationEvents(latestMedicationRows)
+    if (!sleepRangeResult.error) setSleepEvents(sleepRangeResult.data ?? [])
+    if (!activeSleepResult.error) setActiveSleep(activeSleepResult.data?.[0] ?? null)
+    if (!latestSleepResult.error) setLatestCompletedSleep(latestSleepResult.data?.[0] ?? null)
+    if (!solidFoodResult.error) setSolidEvents(solidFoodResult.data ?? [])
 
     if (errors.length > 0) {
       setTimelineError(errors[0]?.message ?? 'Refresh failed.')
@@ -691,11 +1237,17 @@ function ProtectedApp({ session }: { session: Session }) {
       setLastRefreshedAt(new Date())
     }
     setTimelineLoading(false)
-  }, [selectedBabyId])
+  }, [selectedBabyId, selectedTimeZone])
 
   useEffect(() => {
     if (!selectedBabyId || !supabase) return
     const client = supabase
+    let active = true
+    const refreshSyncedActivity = () => {
+      if (!active) return
+      void refreshActivity()
+      if (sleepTimersEnabled) setTimerRefreshVersion((version) => version + 1)
+    }
 
     void refreshActivity()
     const channel = client
@@ -708,18 +1260,23 @@ function ProtectedApp({ session }: { session: Session }) {
           table: 'events',
           filter: `baby_id=eq.${selectedBabyId}`,
         },
-        () => void refreshActivity(),
+        refreshSyncedActivity,
       )
-      .subscribe()
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') refreshSyncedActivity()
+      })
 
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refreshActivity()
+      if (document.visibilityState === 'visible') refreshSyncedActivity()
     }
     document.addEventListener('visibilitychange', refreshWhenVisible)
+    window.addEventListener('online', refreshSyncedActivity)
 
     return () => {
+      active = false
       refreshRequest.current += 1
       document.removeEventListener('visibilitychange', refreshWhenVisible)
+      window.removeEventListener('online', refreshSyncedActivity)
       void client.removeChannel(channel)
     }
   }, [refreshActivity, selectedBabyId])
@@ -743,6 +1300,7 @@ function ProtectedApp({ session }: { session: Session }) {
     localStorage.setItem('selected-baby-id', babyId)
     setOpenSheet(null)
     setEditingEvent(null)
+    setNewFeedMethod(undefined)
     setDeletedEvent(null)
     setUndoError('')
   }
@@ -752,11 +1310,37 @@ function ProtectedApp({ session }: { session: Session }) {
   }
 
   const selectedBaby = babies.find((baby) => baby.id === selectedBabyId)
+  const timelineEntries = timeline.filter((event) => (
+    event.baby_id === selectedBabyId && event.timer_state !== 'running' && event.timer_state !== 'paused'
+  ))
+  const todayKey = dateKeyInTimeZone(clockNow, selectedTimeZone)
+  const sleepReportEvents = activeSleep ? [...sleepEvents, activeSleep] : sleepEvents
+  const sleepDays = Array.from({ length: 7 }, (_, index) => {
+    const dateKey = offsetDateKey(todayKey, index - 6)
+    const bounds = dayBounds(dateKey, selectedTimeZone)
+    return {
+      dateKey,
+      minutes: Math.floor(sleepReportEvents.reduce(
+        (total, event) => total + overlapMilliseconds(event, bounds.start, bounds.end, clockNow),
+        0,
+      ) / 60_000),
+    }
+  })
+  const todaySleepMinutes = sleepDays[sleepDays.length - 1].minutes
+  const awakeSinceSleepEnd = !activeSleep && latestCompletedSleep?.ended_at
+    ? elapsedSince(latestCompletedSleep.ended_at, clockNow).replace(' ago', '')
+    : null
 
   function updateTimeline(event: EventRow) {
     setTimeline((current) => {
       const remaining = current.filter((item) => item.id !== event.id)
-      if (event.deleted_at || !isToday(event.occurred_at)) return remaining
+      const now = Date.now()
+      const bounds = dayBounds(dateKeyInTimeZone(now, selectedTimeZone), selectedTimeZone)
+      const start = Date.parse(event.occurred_at)
+      const inTimeline = event.type === 'sleep' && sleepTrackingEnabled
+        ? overlapsDay(event, bounds.start, bounds.end, now)
+        : start >= bounds.start.getTime() && start < bounds.end.getTime()
+      if (event.deleted_at || !inTimeline) return remaining
       return [event, ...remaining].sort(
         (a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at),
       )
@@ -764,11 +1348,15 @@ function ProtectedApp({ session }: { session: Session }) {
   }
 
   async function saveEvent(draft: EventDraft, eventId: string) {
-    const eventType = editingEvent?.type ?? openSheet
+    const eventType = openSheet
     if (!supabase || !selectedBaby || !eventType) return null
 
     const commonUpdate = {
-      occurred_at: new Date(draft.occurredAt).toISOString(),
+      occurred_at: fromZonedDateTimeInput(draft.occurredAt, selectedTimeZone).toISOString(),
+      ended_at: eventType === 'sleep'
+        ? fromZonedDateTimeInput(draft.endedAt, selectedTimeZone).toISOString()
+        : undefined,
+      timer_state: eventType === 'sleep' ? 'completed' as const : undefined,
       notes: draft.notes.trim() || null,
       details: draft.details,
     }
@@ -863,12 +1451,20 @@ function ProtectedApp({ session }: { session: Session }) {
     void refreshActivity()
   }
 
-  function openNewEvent(type: EventType) {
+  function openNewEvent(type: EventRow['type'], feedMethod?: 'breast' | 'bottle') {
     setEditingEvent(null)
+    setNewFeedMethod(feedMethod)
     setOpenSheet(type)
   }
 
   function editEvent(event: EventRow) {
+    if (
+      event.timer_state === 'running'
+      || event.timer_state === 'paused'
+      || (event.timer_state != null && event.type !== 'sleep')
+      || (event.type === 'sleep' && !sleepTrackingEnabled)
+    ) return
+    setNewFeedMethod(undefined)
     setEditingEvent(event)
     setOpenSheet(event.type)
   }
@@ -892,8 +1488,14 @@ function ProtectedApp({ session }: { session: Session }) {
             </label>
           )}
         </div>
-        <button className="text-button" type="button" onClick={signOut}>Sign out</button>
+        <HeaderOptions onSignOut={signOut} />
       </header>
+
+      {showPumping && (
+        <Suspense fallback={<p className="muted" role="status">Loading pumping...</p>}>
+          <Pumping key={session.user.id} parentId={session.user.id} />
+        </Suspense>
+      )}
 
       <section className="dashboard">
         {loading && <p>Loading baby...</p>}
@@ -928,6 +1530,19 @@ function ProtectedApp({ session }: { session: Session }) {
               </div>
             </div>
 
+            {sleepTimersEnabled && (
+              <Suspense fallback={<p className="muted" role="status">Loading timers...</p>}>
+                <ActiveTimers
+                  key={`${session.user.id}:${selectedBaby.id}`}
+                  babyId={selectedBaby.id}
+                  timeZone={householdTimeZone}
+                  refreshVersion={timerRefreshVersion}
+                  lastBreastSide={latestBreastFeed ? lastBreastSide(latestBreastFeed) : null}
+                  onTimerChanged={refreshActivity}
+                />
+              </Suspense>
+            )}
+
             <section className="summary-section" aria-labelledby="summary-heading">
               <h2 id="summary-heading" className="sr-only">Latest activity</h2>
               <article className="summary-card feed-summary">
@@ -939,8 +1554,7 @@ function ProtectedApp({ session }: { session: Session }) {
                 </strong>
                 {latestBreastFeed && (
                   <p>
-                    Last breastfeed ended on the{' '}
-                    {detailsFor('feeding', latestBreastFeed).side === 'right' ? 'right' : 'left'}
+                    Last breastfeed ended on the {lastBreastSide(latestBreastFeed) ?? 'unknown'} side
                   </p>
                 )}
               </article>
@@ -953,6 +1567,13 @@ function ProtectedApp({ session }: { session: Session }) {
                 </strong>
                 {latestEvents.diaper && <p>{describeEvent(latestEvents.diaper)}</p>}
               </article>
+              {sleepTrackingEnabled && (
+                <article className="summary-card sleep-summary">
+                  <span>Sleep today</span>
+                  <strong>{formatMinutes(todaySleepMinutes)}</strong>
+                  {awakeSinceSleepEnd && <p>Awake for {awakeSinceSleepEnd}</p>}
+                </article>
+              )}
               {medicationEvents.map((event) => (
                 <article className="summary-card medication-summary" key={medicationKey(event)}>
                   <span>Last {String(detailsFor('medication', event).name)}</span>
@@ -968,11 +1589,20 @@ function ProtectedApp({ session }: { session: Session }) {
               ))}
             </section>
 
-            <div className="log-actions" aria-label="Log an event">
-              <button className="feed-action" type="button" onClick={() => openNewEvent('feeding')}>
+            <div
+              className={`log-actions ${sleepTrackingEnabled ? 'five-actions' : ''}`}
+              aria-label="Log an event"
+            >
+              <button className="feed-action" type="button" onClick={() => openNewEvent('feeding', 'breast')}>
                 <span aria-hidden="true">+</span>
-                Feed
+                {sleepTimersEnabled ? 'Manual feed' : 'Feed'}
               </button>
+              {sleepTimersEnabled && (
+                <button className="bottle-action" type="button" onClick={() => openNewEvent('feeding', 'bottle')}>
+                  <span aria-hidden="true">+</span>
+                  Bottle
+                </button>
+              )}
               <button className="diaper-action" type="button" onClick={() => openNewEvent('diaper')}>
                 <span aria-hidden="true">+</span>
                 Diaper
@@ -981,45 +1611,99 @@ function ProtectedApp({ session }: { session: Session }) {
                 <span aria-hidden="true">+</span>
                 Medication
               </button>
+              {sleepTrackingEnabled && (
+                <button className="sleep-action" type="button" onClick={() => openNewEvent('sleep')}>
+                  <span aria-hidden="true">+</span>
+                  Log sleep
+                </button>
+              )}
+              {solidFoodsEnabled && (
+                <button className="solid-action" type="button" onClick={() => openNewEvent('solid')}>
+                  <span aria-hidden="true">+</span>
+                  Solid
+                </button>
+              )}
             </div>
+
+            {sleepTrackingEnabled && <section className="sleep-chart-section" aria-labelledby="sleep-chart-heading">
+              <div className="section-heading">
+                <h2 id="sleep-chart-heading">Sleep this week</h2>
+                <span>{selectedTimeZone}</span>
+              </div>
+              <div className="sleep-chart">
+                {sleepDays.map((day) => {
+                  const label = new Intl.DateTimeFormat(undefined, {
+                    timeZone: selectedTimeZone,
+                    weekday: 'short',
+                  }).format(dayBounds(day.dateKey, selectedTimeZone).start)
+                  const height = Math.min(100, (day.minutes / 24 / 60) * 100)
+                  return (
+                    <div className="sleep-chart-day" key={day.dateKey}>
+                      <span>{formatMinutes(day.minutes)}</span>
+                      <div className="sleep-chart-track" aria-hidden="true">
+                        <i style={{ height: `${height}%` }} />
+                      </div>
+                      <strong>{label}</strong>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>}
+
+            {solidFoodsEnabled && (
+              <SolidFoodHistory events={solidEvents} onEdit={editEvent} />
+            )}
 
             <section className="timeline-section" aria-labelledby="timeline-heading">
               <div className="section-heading">
                 <h2 id="timeline-heading">Timeline</h2>
-                <span>{timeline.length} {timeline.length === 1 ? 'event' : 'events'}</span>
+                <span>{timelineEntries.length} {timelineEntries.length === 1 ? 'event' : 'events'}</span>
               </div>
               {timelineLoading && <p className="muted" role="status">Loading today's events...</p>}
               {!timelineLoading && timelineError && (
                 <p className="error" role="alert">{timelineError}</p>
               )}
-              {!timelineLoading && !timelineError && timeline.length === 0 && (
+              {!timelineLoading && !timelineError && timelineEntries.length === 0 && (
                 <div className="timeline-empty">
                   <p>No events logged today.</p>
                   <span>Start with a button above.</span>
                 </div>
               )}
               <ol className="timeline">
-                {timeline.map((event) => (
-                  <li key={event.id} className={`timeline-event ${event.type}`}>
-                    <button type="button" className="timeline-entry" onClick={() => editEvent(event)}>
+                {timelineEntries.map((event) => {
+                  const editable = event.type === 'sleep'
+                    ? sleepTrackingEnabled && event.timer_state === 'completed'
+                    : event.timer_state == null
+                  const content = (
+                    <>
                       <div className="event-time">
                         {new Intl.DateTimeFormat(undefined, {
+                          timeZone: selectedTimeZone,
                           hour: 'numeric',
                           minute: '2-digit',
                         }).format(new Date(event.occurred_at))}
                       </div>
                       <div className="event-content">
-                        <strong>{event.type === 'feeding' ? 'Feed' : event.type === 'diaper' ? 'Diaper' : 'Medication'}</strong>
+                        <strong>{eventLabels[event.type]}</strong>
                         <p>{describeEvent(event)}</p>
                         {event.notes && <p className="event-notes">{event.notes}</p>}
                         <span>
                           Logged by {event.logged_by === session.user.id ? 'you' : memberNames[event.logged_by] || 'Family member'}
                         </span>
-                        <small>Edit</small>
+                        {editable && <small>Edit</small>}
                       </div>
-                    </button>
-                  </li>
-                ))}
+                    </>
+                  )
+                  return (
+                    <li key={event.id} className={`timeline-event ${event.type}`}>
+                      {editable ? (
+                        <button type="button" className="timeline-entry" onClick={() => editEvent(event)}>
+                          {content}
+                        </button>
+                      ) : <div className="timeline-entry">{content}</div>}
+                    </li>
+                  )
+                })}
               </ol>
             </section>
           </>
@@ -1030,13 +1714,17 @@ function ProtectedApp({ session }: { session: Session }) {
         <EventSheet
           key={openSheet}
           babyName={selectedBaby.name}
+          timeZone={selectedTimeZone}
           type={openSheet}
-          lastEvent={latestEvents[openSheet]}
+          lastEvent={openSheet === 'sleep' ? undefined : latestEvents[openSheet]}
           initialEvent={editingEvent ?? undefined}
           medicationHistory={medicationEvents}
+          initialFeedMethod={newFeedMethod}
+          solidHistory={solidEvents}
           onClose={() => {
             setOpenSheet(null)
             setEditingEvent(null)
+            setNewFeedMethod(undefined)
           }}
           onSave={saveEvent}
           onDelete={editingEvent ? deleteEvent : undefined}
@@ -1063,6 +1751,181 @@ function ProtectedApp({ session }: { session: Session }) {
           </button>
         </div>
       )}
+    </main>
+  )
+}
+
+function HeaderOptions({ onSignOut }: { onSignOut: () => void }) {
+  const menu = useRef<HTMLDetailsElement>(null)
+  const trigger = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && menu.current && !menu.current.contains(event.target)) {
+        menu.current.open = false
+      }
+    }
+
+    document.addEventListener('pointerdown', dismissOutside)
+    return () => document.removeEventListener('pointerdown', dismissOutside)
+  }, [])
+
+  return (
+    <details
+      className="header-options"
+      ref={menu}
+      onBlur={(event) => {
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
+          event.currentTarget.open = false
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && event.currentTarget.open) {
+          event.preventDefault()
+          event.currentTarget.open = false
+          trigger.current?.focus()
+        }
+      }}
+    >
+      <summary ref={trigger} aria-label="More options">
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="12" cy="5" r="2" />
+          <circle cx="12" cy="12" r="2" />
+          <circle cx="12" cy="19" r="2" />
+        </svg>
+      </summary>
+      <div className="header-options-panel">
+        <ThemePicker />
+        <Link className="text-button" to="/settings">Settings</Link>
+        <button className="text-button" type="button" onClick={onSignOut}>Sign out</button>
+      </div>
+    </details>
+  )
+}
+
+function ThemePicker() {
+  const [preference, setPreference] = useState(document.documentElement.dataset.themePreference ?? 'system')
+  const [storageFailed, setStorageFailed] = useState(false)
+
+  function chooseTheme(value: string) {
+    setPreference(value)
+    document.documentElement.dataset.themePreference = value
+    try {
+      localStorage.setItem('theme-preference', value)
+      setStorageFailed(false)
+    } catch (error) {
+      console.warn('Could not save the theme preference.', error)
+      setStorageFailed(true)
+    }
+  }
+
+  return (
+    <div>
+      <label className="theme-picker">
+        Theme
+        <select value={preference} onChange={(event) => chooseTheme(event.target.value)}>
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      {storageFailed && <p className="theme-notice error" role="status">Theme could not be saved.</p>}
+    </div>
+  )
+}
+
+function pumpingPreferenceKey(userId: string) {
+  return `show-pumping:${userId}`
+}
+
+function readPumpingPreference(userId: string) {
+  try {
+    return localStorage.getItem(pumpingPreferenceKey(userId)) !== 'false'
+  } catch (error) {
+    console.warn('Could not read the Pumping visibility preference.', error)
+    return true
+  }
+}
+
+async function savePumpingPreference(userId: string, show: boolean) {
+  localStorage.setItem(pumpingPreferenceKey(userId), String(show))
+}
+
+type SaveState = 'idle' | 'saving' | 'saved' | 'error'
+
+function Settings({ userId }: { userId: string }) {
+  const [showPumping, setShowPumping] = useState(() => pumpingEnabled && readPumpingPreference(userId))
+  const [saveState, setSaveState] = useState<SaveState>('idle')
+  const saving = useRef(false)
+  const mounted = useRef(true)
+  const clearSaved = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      window.clearTimeout(clearSaved.current)
+    }
+  }, [])
+
+  async function changePumpingVisibility(checked: boolean) {
+    // The ref blocks a second click before React re-renders with the saving state.
+    if (saving.current) return
+    saving.current = true
+    window.clearTimeout(clearSaved.current)
+    setSaveState('saving')
+
+    try {
+      await savePumpingPreference(userId, checked)
+      if (!mounted.current) return
+      setShowPumping(checked)
+      setSaveState('saved')
+      clearSaved.current = window.setTimeout(() => setSaveState('idle'), 2500)
+    } catch (error) {
+      console.warn('Could not save the Pumping visibility preference.', error)
+      if (mounted.current) setSaveState('error')
+    } finally {
+      saving.current = false
+    }
+  }
+
+  const isSaving = saveState === 'saving'
+
+  return (
+    <main className="app-shell">
+      <header className="app-header">
+        <Link className="text-button" to="/">Back to dashboard</Link>
+      </header>
+      <h1>Settings</h1>
+      <section className="summary-card settings-card" aria-label="Dashboard visibility">
+        <label className="check-field">
+          <input
+            type="checkbox"
+            checked={showPumping}
+            disabled={!pumpingEnabled}
+            aria-disabled={isSaving || undefined}
+            aria-describedby="pumping-setting-description pumping-setting-status"
+            onChange={(event) => {
+              if (!isSaving) void changePumpingVisibility(event.target.checked)
+            }}
+          />
+          Show Pumping
+        </label>
+        <p id="pumping-setting-description" className="muted">
+          {pumpingEnabled
+            ? 'Hiding Pumping does not stop timers or delete records.'
+            : 'Pumping is not available in this app deployment.'}
+        </p>
+        <p id="pumping-setting-status" className="settings-status" role="status">
+          {saveState === 'saving' && 'Saving…'}
+          {saveState === 'saved' && '✓ Saved'}
+        </p>
+        {saveState === 'error' && (
+          <p className="error" role="alert">
+            Couldn't save. Your browser may be blocking storage for this site.
+          </p>
+        )}
+      </section>
     </main>
   )
 }
@@ -1123,7 +1986,11 @@ export default function App() {
       />
       <Route
         path="/"
-        element={session ? <ProtectedApp session={session} /> : <Navigate to="/login" replace />}
+        element={session ? <ProtectedApp key={session.user.id} session={session} /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/settings"
+        element={session ? <Settings key={session.user.id} userId={session.user.id} /> : <Navigate to="/login" replace />}
       />
       <Route path="*" element={<Navigate to={session ? '/' : '/login'} replace />} />
     </Routes>

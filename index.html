@@ -4,6 +4,34 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#71856e" />
+    <script>
+      (() => {
+        const root = document.documentElement
+        const systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
+        const themeColor = document.querySelector('meta[name="theme-color"]')
+        const lightThemeColor = themeColor.content
+        let preference = 'system'
+        try {
+          const saved = localStorage.getItem('theme-preference')
+          if (saved === 'light' || saved === 'dark') preference = saved
+        } catch (error) {
+          console.warn('Could not read the theme preference.', error)
+        }
+        root.dataset.themePreference = preference
+
+        function applyTheme() {
+          const choice = root.dataset.themePreference
+          const dark = choice === 'dark' || (choice === 'system' && systemTheme.matches)
+          root.dataset.theme = dark ? 'dark' : 'light'
+          root.style.colorScheme = root.dataset.theme
+          themeColor.content = dark ? '#161c18' : lightThemeColor
+        }
+
+        applyTheme()
+        systemTheme.addEventListener('change', applyTheme)
+        new MutationObserver(applyTheme).observe(root, { attributeFilter: ['data-theme-preference'] })
+      })()
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Baby Tracker" />

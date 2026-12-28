@@ -38,6 +38,10 @@ Log maternal hydration, food intake, sleep, daily mood, and self-care routines l
 
 ## Convenience, Syncing & Insights
 
+#### Light & Dark Appearance
+
+Choose **System**, **Light**, or **Dark** from the three-dot options menu in the dashboard header. The app remembers the choice on that device and uses it on the sign-in screen too. **System** follows changes to the device's appearance.
+
 #### Multi-Caregiver & Multi-Child Syncing
 
 Invite partners, grandparents, and babysitters with separate logins to sync real-time updates across devices, with built-in support for twins and multiple children.

@@ -6,6 +6,19 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[]
 
+type EventType = 'feeding' | 'diaper' | 'medication' | 'sleep' | 'solid'
+export type TimerState = 'running' | 'paused' | 'completed'
+export type PumpSide = 'left' | 'right'
+
+type PumpingSide = {
+  parent_id: string
+  session_id: string
+  side: PumpSide
+  started_at: string
+  ended_at: string | null
+  amount_ml: number | null
+}
+
 export interface Database {
   public: {
     Tables: {
@@ -14,16 +27,19 @@ export interface Database {
           id: string
           name: string
           birth_date: string
+          time_zone: string
         }
         Insert: {
           id?: string
           name: string
           birth_date: string
+          time_zone?: string
         }
         Update: {
           id?: string
           name?: string
           birth_date?: string
+          time_zone?: string
         }
         Relationships: []
       }
@@ -49,8 +65,11 @@ export interface Database {
         Row: {
           id: string
           baby_id: string
-          type: 'feeding' | 'diaper' | 'medication'
+          type: EventType
           occurred_at: string
+          ended_at: string | null
+          timer_state: TimerState | null
+          timer_revision: number
           logged_by: string
           notes: string | null
           details: Json
@@ -59,8 +78,11 @@ export interface Database {
         Insert: {
           id?: string
           baby_id: string
-          type: 'feeding' | 'diaper' | 'medication'
+          type: EventType
           occurred_at?: string
+          ended_at?: string | null
+          timer_state?: TimerState | null
+          timer_revision?: number
           logged_by?: string
           notes?: string | null
           details?: Json
@@ -69,13 +91,22 @@ export interface Database {
         Update: {
           id?: string
           baby_id?: string
-          type?: 'feeding' | 'diaper' | 'medication'
+          type?: EventType
           occurred_at?: string
+          ended_at?: string | null
+          timer_state?: TimerState | null
+          timer_revision?: number
           logged_by?: string
           notes?: string | null
           details?: Json
           deleted_at?: string | null
         }
+        Relationships: []
+      }
+      pumping_sides: {
+        Row: PumpingSide
+        Insert: Pick<PumpingSide, 'session_id' | 'side'> & Partial<Omit<PumpingSide, 'session_id' | 'side'>>
+        Update: Partial<PumpingSide>
         Relationships: []
       }
     }
@@ -86,6 +117,34 @@ export interface Database {
       is_family: {
         Args: { b: string }
         Returns: boolean
+      }
+      start_event_timer: {
+        Args: {
+          p_id: string
+          p_baby_id: string
+          p_type: 'sleep' | 'feeding'
+          p_sleep_kind?: 'nap' | 'night'
+          p_side?: 'left' | 'right'
+        }
+        Returns: Database['public']['Tables']['events']['Row']
+      }
+      change_event_timer: {
+        Args: {
+          p_id: string
+          p_expected_state: Exclude<TimerState, 'completed'>
+          p_expected_revision: number
+          p_action: 'stop' | 'pause' | 'resume' | 'switch'
+          p_side?: 'left' | 'right'
+        }
+        Returns: Database['public']['Tables']['events']['Row']
+      }
+      start_pumping: {
+        Args: { p_session_id: string; p_side: PumpSide | 'both' }
+        Returns: PumpingSide[]
+      }
+      stop_pumping_side: {
+        Args: { p_session_id: string; p_side: PumpSide; p_amount_ml?: number }
+        Returns: PumpingSide
       }
     }
     Enums: {
