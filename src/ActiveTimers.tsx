@@ -8,6 +8,9 @@ import {
 } from './lib/timers'
 import type { BreastSide } from './lib/timers'
 import type { Database, TimerState } from './types/database'
+import { Button } from './ui/Button'
+import { Card } from './ui/Card'
+import { sleepKindForTime } from './lib/dates'
 
 type EventRow = Database['public']['Tables']['events']['Row']
 type SleepKind = NonNullable<Database['public']['Functions']['start_event_timer']['Args']['p_sleep_kind']>
@@ -28,20 +31,18 @@ const LONG_SLEEP_MS = 14 * 60 * 60 * 1000
 const LONG_FEED_MS = 2 * 60 * 60 * 1000
 
 interface ActiveTimersProps {
+  type: 'sleep' | 'feeding'
   babyId: string
   timeZone: string
+  nightSleepStart: number
+  nightSleepEnd: number
   refreshVersion: number
   lastBreastSide: BreastSide | null
   onTimerChanged: () => void
 }
 
-function defaultSleepKind(timeZone: string): SleepKind {
-  const hour = Number(new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: 'numeric',
-    hourCycle: 'h23',
-  }).format(new Date()))
-  return hour >= 19 || hour < 6 ? 'night' : 'nap'
+function defaultSleepKind(timeZone: string, nightStart: number, nightEnd: number): SleepKind {
+  return sleepKindForTime(new Date(), timeZone, nightStart, nightEnd)
 }
 
 function timerStillMatches(
@@ -63,16 +64,22 @@ function savedChangeMatches(
   return saved.timer_state === 'running'
 }
 
+/** The running timer, or the controls to start one, for one kind of event. */
 export default function ActiveTimers({
+  type,
   babyId,
   timeZone,
+  nightSleepStart,
+  nightSleepEnd,
   refreshVersion,
   lastBreastSide: previousBreastSide,
   onTimerChanged,
 }: ActiveTimersProps) {
   const [timers, setTimers] = useState<EventRow[] | null>(null)
   const [readError, setReadError] = useState('')
-  const [sleep, setSleep] = useState<SleepKind>(() => defaultSleepKind(timeZone))
+  const [sleep, setSleep] = useState<SleepKind>(
+    () => defaultSleepKind(timeZone, nightSleepStart, nightSleepEnd),
+  )
   const [sleepKindChosen, setSleepKindChosen] = useState(false)
   const [now, setNow] = useState(Date.now)
   const [pending, setPending] = useState(false)
@@ -88,6 +95,7 @@ export default function ActiveTimers({
       .from('events')
       .select('*')
       .eq('baby_id', babyId)
+      .eq('type', type)
       .is('deleted_at', null)
       .in('timer_state', ['running', 'paused'])
       .order('occurred_at')
@@ -98,7 +106,7 @@ export default function ActiveTimers({
       setNow(Date.now())
       setTimers(data)
     }
-  }, [babyId])
+  }, [babyId, type])
 
   useEffect(() => {
     mounted.current = true
@@ -210,7 +218,9 @@ export default function ActiveTimers({
   const sleepTimer = timers?.find((timer) => timer.type === 'sleep') ?? null
   const feedingTimer = timers?.find((timer) => timer.type === 'feeding') ?? null
   const actionsBlocked = pending || Boolean(readError) || Boolean(feedback?.retry) || timers === null
-  const effectiveSleepKind = sleepKindChosen ? sleep : defaultSleepKind(timeZone)
+  const effectiveSleepKind = sleepKindChosen
+    ? sleep
+    : defaultSleepKind(timeZone, nightSleepStart, nightSleepEnd)
 
   function changeFeedingTimer(event: EventRow, action: TimerChange, side?: BreastSide) {
     const state = event.timer_state
@@ -226,9 +236,9 @@ export default function ActiveTimers({
   }
 
   return (
-    <section className="timer-panel" aria-label="Timers">
+    <section className="timer-panel" aria-label={type === 'sleep' ? 'Sleep timer' : 'Breastfeeding timer'}>
       {sleepTimer && sleepTimer.timer_state && sleepTimer.timer_state !== 'completed' && (
-        <div className="timer-banner">
+        <Card tone="tinted" className="timer-banner">
           <div>
             <strong>{sleepKind(sleepTimer.details)} timer</strong>
             <span className="timer-duration">
@@ -238,9 +248,7 @@ export default function ActiveTimers({
               <p className="muted">This timer has been active a long time. Check the start and end times.</p>
             )}
           </div>
-          <button
-            className="primary-button"
-            type="button"
+          <Button
             disabled={actionsBlocked}
             onClick={() => void runAction({
               kind: 'change',
@@ -251,8 +259,8 @@ export default function ActiveTimers({
             })}
           >
             Awake
-          </button>
-        </div>
+          </Button>
+        </Card>
       )}
 
       {feedingTimer && feedingTimer.timer_state && feedingTimer.timer_state !== 'completed' ? (
@@ -261,7 +269,7 @@ export default function ActiveTimers({
           const otherSide = side === 'left' ? 'right' : 'left'
           const totals = feedingSideTotalsMs(feedingTimer, now)
           return (
-            <div className="timer-banner feeding-timer-banner">
+            <Card tone="tinted" className="timer-banner feeding-timer-banner">
               <div>
                 <strong>
                   Breastfeeding · {side === 'left' ? 'Left' : 'Right'}
@@ -277,40 +285,40 @@ export default function ActiveTimers({
               <div className="feeding-timer-actions">
                 {feedingTimer.timer_state === 'running' ? (
                   <>
-                    <button type="button" disabled={actionsBlocked}
+                    <Button variant="secondary" disabled={actionsBlocked}
                       onClick={() => changeFeedingTimer(feedingTimer, 'switch', otherSide)}>
                       Switch to {otherSide}
-                    </button>
-                    <button type="button" disabled={actionsBlocked}
+                    </Button>
+                    <Button variant="secondary" disabled={actionsBlocked}
                       onClick={() => changeFeedingTimer(feedingTimer, 'pause')}>
                       Pause
-                    </button>
+                    </Button>
                   </>
                 ) : (
                   <>
-                    <button type="button" disabled={actionsBlocked}
+                    <Button variant="secondary" disabled={actionsBlocked}
                       onClick={() => changeFeedingTimer(feedingTimer, 'resume', side)}>
                       Resume {side}
-                    </button>
-                    <button type="button" disabled={actionsBlocked}
+                    </Button>
+                    <Button variant="secondary" disabled={actionsBlocked}
                       onClick={() => changeFeedingTimer(feedingTimer, 'resume', otherSide)}>
                       Resume {otherSide}
-                    </button>
+                    </Button>
                   </>
                 )}
-                <button className="finish-feeding" type="button" disabled={actionsBlocked}
+                <Button className="finish-feeding" disabled={actionsBlocked}
                   onClick={() => changeFeedingTimer(feedingTimer, 'stop')}>
                   Finish
-                </button>
+                </Button>
               </div>
-            </div>
+            </Card>
           )
         })()
-      ) : timers !== null && (
-        <div className="breastfeeding-controls" aria-label="Start breastfeeding timer">
+      ) : type === 'feeding' && timers !== null && (
+        <Card tone="tinted" className="breastfeeding-controls" aria-label="Start breastfeeding timer">
           <p>Breastfeeding</p>
           {previousBreastSide && (
-            <small>Last feed ended on the {previousBreastSide} side</small>
+            <small>Last breastfeed ended on the {previousBreastSide} side</small>
           )}
           {(['left', 'right'] as const).map((side) => (
             <button
@@ -327,12 +335,12 @@ export default function ActiveTimers({
               {side === 'left' ? 'Left' : 'Right'}
             </button>
           ))}
-        </div>
+        </Card>
       )}
 
       {timers === null && !readError && <p className="muted" role="status">Checking active timers...</p>}
-      {!sleepTimer && timers !== null && (
-        <div className="timer-controls">
+      {type === 'sleep' && !sleepTimer && timers !== null && (
+        <Card tone="tinted" className="timer-controls">
           <label>
             Sleep type
             <select value={effectiveSleepKind} onChange={(event) => {
@@ -343,9 +351,7 @@ export default function ActiveTimers({
               <option value="night">Night sleep</option>
             </select>
           </label>
-          <button
-            className="primary-button"
-            type="button"
+          <Button
             disabled={actionsBlocked}
             onClick={() => void runAction({
               kind: 'start-sleep',
@@ -354,16 +360,16 @@ export default function ActiveTimers({
             })}
           >
             Asleep
-          </button>
-        </div>
+          </Button>
+        </Card>
       )}
       {pending && <p className="muted" role="status">Checking with the server...</p>}
       {readError && (
         <div>
           <p className="error" role="alert">Could not refresh timers: {readError}</p>
-          <button className="text-button" type="button" disabled={pending} onClick={() => void refreshTimers()}>
+          <Button variant="text" disabled={pending} onClick={() => void refreshTimers()}>
             Refresh timers
-          </button>
+          </Button>
         </div>
       )}
       {feedback && (
@@ -372,11 +378,11 @@ export default function ActiveTimers({
             {feedback.message}
           </p>
           {feedback.retry && (
-            <button className="text-button" type="button" disabled={pending} onClick={() => {
+            <Button variant="text" disabled={pending} onClick={() => {
               if (feedback.retry) void runAction(feedback.retry, true)
             }}>
               Check and retry
-            </button>
+            </Button>
           )}
         </div>
       )}

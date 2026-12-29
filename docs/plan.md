@@ -1,4 +1,4 @@
-This repository is for a project called "Lara Organics". It is a PWA using React, Vite, TypeScript and Supabase.
+This repository is for a project called "Lara Baby". It is a PWA using React, Vite, TypeScript and Supabase.
 
 **The pieces**
 
@@ -9,7 +9,8 @@ This repository is for a project called "Lara Organics". It is a PWA using React
 **Database**
 
 - `babies`: name and birth date.
-- `family_members`: links each login to a baby, with a display name.
+- `profiles`: one row per login, with a display name.
+- `family_members`: links each login to a baby.
 - `events`: baby, type (feeding, diaper, medication), time it happened, who logged it, notes, and type-specific details as JSON.
 
 Turn on **Row Level Security** for every table, so only linked family members can read or write. This matters because anyone can reach a web app's API. Also disable public sign-ups and create the few accounts yourself.

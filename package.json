@@ -19,6 +19,7 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "dependencies": {
+    "@base-ui/react": "^1.10.0",
     "@supabase/supabase-js": "^2.121.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

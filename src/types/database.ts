@@ -28,18 +28,42 @@ export interface Database {
           name: string
           birth_date: string
           time_zone: string
+          night_sleep_start: number
+          night_sleep_end: number
         }
         Insert: {
           id?: string
           name: string
           birth_date: string
           time_zone?: string
+          night_sleep_start?: number
+          night_sleep_end?: number
         }
         Update: {
           id?: string
           name?: string
           birth_date?: string
           time_zone?: string
+          night_sleep_start?: number
+          night_sleep_end?: number
+        }
+        Relationships: []
+      }
+      profiles: {
+        Row: {
+          id: string
+          display_name: string
+          avatar_path: string | null
+        }
+        Insert: {
+          id: string
+          display_name: string
+          avatar_path?: string | null
+        }
+        Update: {
+          id?: string
+          display_name?: string
+          avatar_path?: string | null
         }
         Relationships: []
       }
@@ -47,19 +71,28 @@ export interface Database {
         Row: {
           user_id: string
           baby_id: string
-          display_name: string
+          /** Replaced by profiles.display_name. Kept only until older app versions are gone. */
+          display_name: string | null
         }
         Insert: {
           user_id: string
           baby_id: string
-          display_name: string
+          display_name?: string | null
         }
         Update: {
           user_id?: string
           baby_id?: string
-          display_name?: string
+          display_name?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: 'family_members_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'profiles'
+            referencedColumns: ['id']
+          },
+        ]
       }
       events: {
         Row: {
@@ -116,6 +149,10 @@ export interface Database {
     Functions: {
       is_family: {
         Args: { b: string }
+        Returns: boolean
+      }
+      shares_baby_with: {
+        Args: { other: string }
         Returns: boolean
       }
       start_event_timer: {

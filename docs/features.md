@@ -12,7 +12,7 @@ Use live timers or manual start/end entries to log naps and nighttime sleep, set
 
 #### Diaper Changes
 
-Record wet, dirty, mixed, or dry diapers with one-tap logging for diaper rashes and notes on bowel habits to share with a pediatrician.
+Record wet, dirty, mixed, or dry diapers with optional color swatches, stool consistency, volume, blowout and rash flags, notes, and private photos. The core diaper kind still saves with one tap.
 
 #### Growth & Medical Records
 
@@ -38,9 +38,22 @@ Log maternal hydration, food intake, sleep, daily mood, and self-care routines l
 
 ## Convenience, Syncing & Insights
 
+#### Getting Around
+
+A toolbar at the bottom of every signed-in screen switches between four tabs:
+
+- **Activity:** the home screen, with one card per event type. Each card shows the latest entry, has a **+** button to add one, and expands to list today's entries. Sleep, breastfeeding, and pumping timers run inside their own cards.
+- **History:** every event for a day, with a one-line summary (feeds, diapers, time asleep). Step back a day at a time, pick a date, or jump back to today. Filter by event type and by who logged it. Each event shows the caregiver's profile photo or first initial.
+- **Trends:** sleep, breastfeeding, and diaper changes for the last seven days, each with a daily average, and the foods tried so far.
+- **Family:** each baby's age and birth date, and the caregivers who share the selected baby.
+
 #### Light & Dark Appearance
 
-Choose **System**, **Light**, or **Dark** from the three-dot options menu in the dashboard header. The app remembers the choice on that device and uses it on the sign-in screen too. **System** follows changes to the device's appearance.
+Choose **System**, **Light**, or **Dark** in Settings. The app remembers the choice on that device and uses it on the sign-in screen too. **System** follows changes to the device's appearance.
+
+#### Profile
+
+Open **Profile** from the three-dot options menu to see your name and change your password. Changing it needs your current password and signs you out on your other devices.
 
 #### Multi-Caregiver & Multi-Child Syncing
 

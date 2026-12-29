@@ -10,8 +10,8 @@ export default defineConfig({
       injectRegister: null,
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Lara Organics Baby Tracker',
-        short_name: 'Baby Tracker',
+        name: 'Lara Baby Tracker',
+        short_name: 'Lara Baby',
         description: 'Log and review feedings, diapers, and medications for your family.',
         id: '/',
         start_url: '/',

@@ -3,6 +3,14 @@ import type { SubmitEvent } from 'react'
 import { supabase } from './lib/supabase'
 import { formatTimerDuration } from './lib/timers'
 import type { Database, PumpSide } from './types/database'
+import { elapsedSince } from './lib/dates'
+import { ActivityCard } from './ui/ActivityCard'
+import { Button } from './ui/Button'
+import { Card } from './ui/Card'
+import { Field } from './ui/Field'
+import { SectionHeading } from './ui/SectionHeading'
+import { convertVolumeToMl, formatVolumeMl, ML_PER_OUNCE, readBottleUnit } from './lib/preferences'
+import type { BottleUnit } from './lib/preferences'
 
 type PumpingSide = Database['public']['Tables']['pumping_sides']['Row']
 type StartSide = PumpSide | 'both'
@@ -12,8 +20,9 @@ const SIDES = ['left', 'right'] as const
 const HISTORY_PAGE_SIZE = 8
 const TOTAL_PAGE_SIZE = 500
 const sideLabel = { left: 'Left', right: 'Right' }
-const formatVolume = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
-const formatEnd = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const formatTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const formatDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const formatDayWithYear = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function localDayBounds() {
   const start = new Date()
@@ -21,6 +30,20 @@ function localDayBounds() {
   const end = new Date(start)
   end.setDate(end.getDate() + 1)
   return { start, end }
+}
+
+function formatEnd(timestamp: string) {
+  const date = new Date(timestamp)
+  const day = new Date(date)
+  day.setHours(0, 0, 0, 0)
+  const today = localDayBounds().start
+  // Rounding absorbs the 23- and 25-hour days around daylight saving changes.
+  const daysAgo = Math.round((today.getTime() - day.getTime()) / 86_400_000)
+  const time = formatTime.format(date)
+  if (daysAgo === 0) return `Today ${time}`
+  if (daysAgo === 1) return `Yesterday ${time}`
+  const sameYear = date.getFullYear() === today.getFullYear()
+  return `${(sameYear ? formatDay : formatDayWithYear).format(date)}, ${time}`
 }
 
 function AmountForm({
@@ -31,14 +54,20 @@ function AmountForm({
   onSave: (amount?: number) => void
 }) {
   const stopping = row.ended_at === null
-  const [input, setInput] = useState(row.amount_ml?.toString() ?? '')
+  const [unit] = useState<BottleUnit>(() => readBottleUnit())
+  const [input, setInput] = useState(
+    row.amount_ml === null ? '' : String(
+      Number(((unit === 'oz' ? row.amount_ml / ML_PER_OUNCE : row.amount_ml)).toFixed(1)),
+    ),
+  )
   const [error, setError] = useState('')
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
-    const amount = input === '' ? undefined : Number(input)
+    const enteredAmount = input === '' ? undefined : Number(input)
+    const amount = enteredAmount === undefined ? undefined : convertVolumeToMl(enteredAmount, unit)
     if ((amount === undefined && !stopping) || (amount !== undefined && (!Number.isFinite(amount) || amount < 0))) {
-      setError('Enter an amount of 0 mL or more.')
+      setError(`Enter an amount of 0 ${unit} or more.`)
       return
     }
     setError('')
@@ -47,8 +76,7 @@ function AmountForm({
 
   return (
     <form className="pumping-amount" onSubmit={submit}>
-      <label>
-        {sideLabel[row.side]} amount (mL){stopping ? ', optional' : ''}
+      <Field label={`${sideLabel[row.side]} amount (${unit})${stopping ? ', optional' : ''}`}>
         <input
           type="number" min="0" step="any" inputMode="decimal" required={!stopping}
           value={input} disabled={disabled}
@@ -57,16 +85,26 @@ function AmountForm({
             setError('')
           }}
         />
-      </label>
-      <button className="primary-button" type="submit" disabled={disabled}>
+      </Field>
+      <Button type="submit" disabled={disabled}>
         {stopping ? `Stop ${row.side}` : 'Save amount'}
-      </button>
+      </Button>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
   )
 }
 
-export default function Pumping({ parentId }: { parentId: string }) {
+export default function Pumping({
+  parentId,
+  variant = 'card',
+  now: clockNow = 0,
+}: {
+  parentId: string
+  variant?: 'card' | 'page'
+  /** The app's minute clock, which keeps "ago" text current while nothing is running. */
+  now?: number
+}) {
+  const [controlsOpen, setControlsOpen] = useState(false)
   const [snapshot, setSnapshot] = useState<{
     active: PumpingSide[]
     history: (PumpingSide & { ended_at: string })[]
@@ -207,6 +245,8 @@ export default function Pumping({ parentId }: { parentId: string }) {
   }
 
   function start(side: StartSide) {
+    // Keep the controls in place once these timers stop.
+    setControlsOpen(true)
     void write(async (client) => {
       const attempt = startAttempt.current?.side === side ? startAttempt.current : { id: crypto.randomUUID(), side }
       startAttempt.current = attempt
@@ -245,78 +285,133 @@ export default function Pumping({ parentId }: { parentId: string }) {
   const missing = SIDES.filter((side) => !snapshot?.active.some((row) => row.side === side))
   const blocked = pending || Boolean(readError) || snapshot?.page !== page
 
-  return (
-    <section className="timer-panel pumping-panel" aria-labelledby="pumping-heading">
-      <div className="section-heading">
-        <h2 id="pumping-heading">Pumping</h2>
-        {snapshot && !readError && <span>Today: <strong>{formatVolume.format(snapshot.totalMl)} mL</strong></span>}
-      </div>
-      {!snapshot && !readError && <p className="muted" role="status">Loading pumping sessions...</p>}
+  const isPage = variant === 'page'
+  const totalVolume = formatVolumeMl(snapshot?.totalMl ?? 0)
+  const todayTotal = snapshot && !readError
+    ? `${totalVolume.amount} ${totalVolume.unit} today`
+    : null
+  const running = SIDES.flatMap((side) => {
+    const row = snapshot?.active.find((item) => item.side === side)
+    return row ? [`${sideLabel[side]} ${formatTimerDuration(Math.max(0, now - Date.parse(row.started_at)))}`] : []
+  })
+
+  const messages = (
+    <>
+      {isPage && !snapshot && !readError && <p className="muted" role="status">Loading pumping sessions...</p>}
       {readError && (
         <p className="error" role="alert">
           Could not refresh pumping: {readError}{' '}
-          <button type="button" className="text-button" disabled={pending} onClick={() => void refresh(page)}>Retry</button>
+          <Button variant="text" disabled={pending} onClick={() => void refresh(page)}>Retry</Button>
         </p>
       )}
       {pending && <p className="muted" role="status">Saving pumping update...</p>}
       {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'error' : 'muted'}>{feedback.message}</p>}
-      {snapshot && (
-        <>
-          {SIDES.map((side) => {
-            const row = snapshot.active.find((item) => item.side === side)
-            return (
-              <div className="timer-banner" key={side}>
-                <div>
-                  <strong>{sideLabel[side]}</strong>
-                  <span className="timer-duration">{row
-                    ? formatTimerDuration(Math.max(0, now - Date.parse(row.started_at)))
-                    : 'Not pumping'}
-                  </span>
-                </div>
-                {row ? (
-                  <AmountForm key={row.session_id} row={row} disabled={blocked} onSave={(amount) => stop(row, amount)} />
-                ) : (
-                  <button className="primary-button" type="button" disabled={blocked} onClick={() => start(side)}>
-                    Start {side}
-                  </button>
-                )}
-              </div>
-            )
-          })}
-          <button
-            className="primary-button pumping-both" type="button" disabled={blocked || missing.length === 0}
-            onClick={() => { if (missing.length) start(missing.length === 2 ? 'both' : missing[0]) }}
-          >
-            Start both
-          </button>
-          {snapshot.history.length > 0 && (
-            <section aria-labelledby="pumping-history-heading">
-              <h3 id="pumping-history-heading">Pumping history</h3>
-              <ul className="timeline">
-                {snapshot.history.map((row) => (
-                  <li key={`${row.session_id}:${row.side}`} className="pumping-history-row">
-                    <details>
-                      <summary>
-                        {sideLabel[row.side]} · {formatEnd.format(new Date(row.ended_at))} · {row.amount_ml === null
-                          ? 'Add amount' : `${formatVolume.format(row.amount_ml)} mL`}
-                      </summary>
-                      <AmountForm key={row.amount_ml} row={row} disabled={blocked} onSave={(amount) => {
-                        if (amount !== undefined) saveAmount(row, amount)
-                      }} />
-                    </details>
-                  </li>
-                ))}
-              </ul>
-              {(page > 0 || snapshot.hasOlder) && (
-                <nav aria-label="Pumping history pages" className="pumping-pages">
-                  <button className="text-button" type="button" disabled={blocked || page === 0} onClick={() => setPage(page - 1)}>Newer</button>
-                  <button className="text-button" type="button" disabled={blocked || !snapshot.hasOlder} onClick={() => setPage(page + 1)}>Older</button>
-                </nav>
-              )}
-            </section>
-          )}
-        </>
+    </>
+  )
+  const controls = snapshot && (
+    <>
+      {SIDES.map((side) => {
+        const row = snapshot.active.find((item) => item.side === side)
+        return (
+          <Card tone="tinted" className="timer-banner" key={side}>
+            <div>
+              <strong>{sideLabel[side]}</strong>
+              <span className="timer-duration">{row
+                ? formatTimerDuration(Math.max(0, now - Date.parse(row.started_at)))
+                : 'Not pumping'}
+              </span>
+            </div>
+            {row ? (
+              <AmountForm key={row.session_id} row={row} disabled={blocked} onSave={(amount) => stop(row, amount)} />
+            ) : (
+              <Button disabled={blocked} onClick={() => start(side)}>
+                Start {side}
+              </Button>
+            )}
+          </Card>
+        )
+      })}
+      <Button
+        className="pumping-both" disabled={blocked || missing.length === 0}
+        onClick={() => { if (missing.length) start(missing.length === 2 ? 'both' : missing[0]) }}
+      >
+        Start both
+      </Button>
+      {isPage && snapshot.history.length === 0 && page === 0 && (
+        <p className="muted">No finished pumping sessions yet.</p>
       )}
-    </section>
+      {isPage && snapshot.history.length > 0 && (
+        <section aria-labelledby="pumping-history-heading">
+          <h2 id="pumping-history-heading">History</h2>
+          <ul className="timeline">
+            {snapshot.history.map((row) => (
+              <li key={`${row.session_id}:${row.side}`} className="pumping-history-row">
+                <details>
+                  <summary>
+                    {sideLabel[row.side]} · {formatEnd(row.ended_at)} · {row.amount_ml === null
+                      ? 'Add amount' : (() => {
+                          const volume = formatVolumeMl(row.amount_ml)
+                          return `${volume.amount} ${volume.unit}`
+                        })()}
+                  </summary>
+                  <AmountForm key={row.amount_ml} row={row} disabled={blocked} onSave={(amount) => {
+                    if (amount !== undefined) saveAmount(row, amount)
+                  }} />
+                </details>
+              </li>
+            ))}
+          </ul>
+          {(page > 0 || snapshot.hasOlder) && (
+            <nav aria-label="Pumping history pages" className="pumping-pages">
+              <Button variant="text" disabled={blocked || page === 0} onClick={() => setPage(page - 1)}>Newer</Button>
+              <Button variant="text" disabled={blocked || !snapshot.hasOlder} onClick={() => setPage(page + 1)}>Older</Button>
+            </nav>
+          )}
+        </section>
+      )}
+    </>
+  )
+
+  if (isPage) {
+    return (
+      <section className="timer-panel pumping-panel" aria-labelledby="pumping-heading">
+        <SectionHeading id="pumping-heading" title="Pumping" detail={todayTotal} level={1} />
+        {messages}
+        {controls}
+      </section>
+    )
+  }
+
+  const lastEnded = snapshot?.history[0]?.ended_at
+  const showControls = running.length > 0 || controlsOpen
+  const hasMessages = Boolean(readError || pending || feedback)
+  return (
+    <ActivityCard
+      type="pumping"
+      title="Pump"
+      loading={!snapshot && !readError}
+      status={running.length > 0
+        ? { title: 'Pumping', detail: running.join(' · ') }
+        : lastEnded
+          ? { title: 'Last pumped', detail: elapsedSince(lastEnded, Math.max(now, clockNow)) }
+          : { title: snapshot ? 'No pumping yet' : 'Not available' }}
+      value={snapshot && snapshot.totalMl > 0
+        ? { amount: totalVolume.amount, unit: `${totalVolume.unit} today` }
+        : null}
+      // While a side is running the controls are already showing.
+      add={running.length > 0 ? undefined : {
+        label: 'Pumping timers',
+        onClick: () => setControlsOpen(!controlsOpen),
+        expanded: showControls,
+      }}
+      more={{ label: 'pumping', to: '/pumping' }}
+    >
+      {(showControls || hasMessages) && (
+        <div className="timer-panel pumping-panel">
+          {messages}
+          {showControls && controls}
+        </div>
+      )}
+    </ActivityCard>
   )
 }
