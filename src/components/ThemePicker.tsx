@@ -26,6 +26,16 @@ export function ThemePicker() {
           <option value="system">System</option>
           <option value="light">Light</option>
           <option value="dark">Dark</option>
+          <option value="dark-blue">Dark Blue</option>
+          <option value="dark-red">Dark Red</option>
+          <option value="dark-purple">Dark Purple</option>
+          <option value="dark-orange">Dark Orange</option>
+          <option value="dark-yellow">Dark Yellow</option>
+          <option value="light-blue">Light Blue</option>
+          <option value="light-red">Light Red</option>
+          <option value="light-pink">Light Pink</option>
+          <option value="light-orange">Light Orange</option>
+          <option value="light-purple">Light Purple</option>
         </select>
       </label>
       {storageFailed && <p className="theme-notice error" role="status">Theme could not be saved.</p>}

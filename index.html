@@ -9,11 +9,25 @@
         const root = document.documentElement
         const systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
         const themeColor = document.querySelector('meta[name="theme-color"]')
-        const lightThemeColor = themeColor.content
+        // Every selectable theme (except 'system') needs an entry here.
+        const themeColors = {
+          light: themeColor.content,
+          dark: '#161c18',
+          'dark-blue': '#16161c',
+          'dark-red': '#1d1516',
+          'dark-purple': '#1a1620',
+          'dark-orange': '#201915',
+          'dark-yellow': '#1c1a14',
+          'light-blue': '#edf4f7',
+          'light-red': '#faf0ef',
+          'light-pink': '#faf0f4',
+          'light-orange': '#faf3eb',
+          'light-purple': '#f4f0f8',
+        }
         let preference = 'system'
         try {
           const saved = localStorage.getItem('theme-preference')
-          if (saved === 'light' || saved === 'dark') preference = saved
+          if (Object.hasOwn(themeColors, saved)) preference = saved
         } catch (error) {
           console.warn('Could not read the theme preference.', error)
         }
@@ -21,10 +35,12 @@
 
         function applyTheme() {
           const choice = root.dataset.themePreference
-          const dark = choice === 'dark' || (choice === 'system' && systemTheme.matches)
-          root.dataset.theme = dark ? 'dark' : 'light'
-          root.style.colorScheme = root.dataset.theme
-          themeColor.content = dark ? '#161c18' : lightThemeColor
+          const systemChoice = systemTheme.matches ? 'dark' : 'light'
+          const theme = choice === 'system' ? systemChoice : choice
+          const isLightTheme = theme === 'light' || theme.startsWith('light-')
+          root.dataset.theme = theme
+          root.style.colorScheme = isLightTheme ? 'light' : 'dark'
+          themeColor.content = themeColors[theme]
         }
 
         applyTheme()
