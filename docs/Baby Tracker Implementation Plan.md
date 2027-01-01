@@ -77,11 +77,11 @@ There is no delete policy. “Delete” sets `deleted_at`, so mistakes can be un
 
 Suggested contents of `details`:
 
-| Type | Fields |
-| --- | --- |
-| feeding | `method` (breast or bottle), `side`, `duration_min`, `amount_ml`, `milk` (breast milk or formula) |
-| diaper | `kind` (wet, dirty, mixed, dry), `rash` (true or false) |
-| medication | `name`, `dose`, `unit` |
+| Type       | Fields                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| feeding    | `method` (breast or bottle), `side`, `duration_min`, `amount_ml`, `milk` (breast milk or formula) |
+| diaper     | `kind` (wet, dirty, mixed, dry), `rash` (true or false)                                           |
+| medication | `name`, `dose`, `unit`                                                                            |
 
 **Done when:** a test account that is not in `family_members` can read and write nothing, and a linked account can do both.
 
@@ -136,12 +136,12 @@ Suggested contents of `details`:
 
 ## Later phases
 
-| Order | Features | Notes |
-| --- | --- | --- |
-| 1 | Feeding and pumping timers, sleep, solids | Store timer start times in the database so any phone can stop them |
-| 2 | Growth with WHO charts, vaccines, doctor notes, milestones, photos | Photos need Supabase Storage with its own access rules |
-| 3 | Trends, calendar views, customizable dashboard | Builds on the stored events |
-| 4 | Reminders | Needs web push and scheduled server code. On iPhone, requires iOS 16.4 or later and an installed app |
-| 5 | Pregnancy and postpartum tracking | Maternal records may need narrower access than baby records, such as a parents-only rule |
+| Order | Features                                                           | Notes                                                                                                |
+| ----- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| 1     | Feeding and pumping timers, sleep, solids                          | Store timer start times in the database so any phone can stop them                                   |
+| 2     | Growth with WHO charts, vaccines, doctor notes, milestones, photos | Photos need Supabase Storage with its own access rules                                               |
+| 3     | Trends, calendar views, customizable dashboard                     | Builds on the stored events                                                                          |
+| 4     | Reminders                                                          | Needs web push and scheduled server code. On iPhone, requires iOS 16.4 or later and an installed app |
+| 5     | Pregnancy and postpartum tracking                                  | Maternal records may need narrower access than baby records, such as a parents-only rule             |
 
 Apple Watch support, Lock Screen and Dynamic Island Live Activities, and built-in Siri integration from the feature list are not available to a PWA. They would require a native app, which could reuse the same database and logins.
